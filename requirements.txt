@@ -1,0 +1,33 @@
+# Configuration & Environment
+python-dotenv>=1.0.1
+
+# HTTP & Data Collection
+requests>=2.32.3
+httpx>=0.27.2
+
+# Data Processing & Analysis
+pandas>=2.2.3
+numpy>=2.1.0
+
+# Visualization
+matplotlib>=3.9.2
+seaborn>=0.13.2
+plotly>=5.24.1
+folium>=0.18.0
+streamlit-folium>=0.23.0
+
+# Machine Learning
+scikit-learn>=1.5.2
+xgboost>=2.1.2
+joblib>=1.4.2
+
+# Backend API
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.2
+
+# Frontend Dashboard
+streamlit>=1.39.0
+
+# Testing
+pytest>=8.3.3
