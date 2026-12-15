@@ -84,41 +84,52 @@ async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 5.0, c
 
     radius_m = int(radius_km * 1000)
     query = f"""
-    [out:json][timeout:6];
+    [out:json][timeout:12];
     (
       way["leisure"~"pitch|stadium|sports_centre|track"]["name"](around:{radius_m},{lat},{lon});
       node["leisure"~"pitch|stadium|sports_centre|track"]["name"](around:{radius_m},{lat},{lon});
     );
     out center 12;
     """
+    overpass_urls = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+    ]
     grounds: list[dict[str, Any]] = []
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.post("https://overpass-api.de/api/interpreter", data={"data": query})
-            resp.raise_for_status()
-            elements = resp.json().get("elements", [])
-            for el in elements:
-                tags = el.get("tags", {})
-                name = tags.get("name")
-                if not name:
-                    continue
-                # 'way' elements provide coordinates via 'center' because 'out center' is set
-                g_lat = el.get("lat") or (el.get("center") or {}).get("lat")
-                g_lon = el.get("lon") or (el.get("center") or {}).get("lon")
-                if g_lat is None or g_lon is None:
-                    continue
-                grounds.append(
-                    {
-                        "osm_id": f"{el.get('type', 'node')}_{el.get('id')}",
-                        "name": name,
-                        "ground_type": tags.get("leisure", "pitch"),
-                        "lat": float(g_lat),
-                        "lon": float(g_lon),
-                    }
-                )
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
-        logger.warning("Overpass API failed (%s); returning fallback grounds without caching.", exc)
-        return _fallback_grounds(lat, lon)
+    fetched_ok = False
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        for overpass_url in overpass_urls:
+            try:
+                resp = await client.post(overpass_url, data={"data": query})
+                resp.raise_for_status()
+                elements = resp.json().get("elements", [])
+                for el in elements:
+                    tags = el.get("tags", {})
+                    name = tags.get("name")
+                    if not name:
+                        continue
+                    # 'way' elements provide coordinates via 'center' because 'out center' is set
+                    g_lat = el.get("lat") or (el.get("center") or {}).get("lat")
+                    g_lon = el.get("lon") or (el.get("center") or {}).get("lon")
+                    if g_lat is None or g_lon is None:
+                        continue
+                    grounds.append(
+                        {
+                            "osm_id": f"{el.get('type', 'node')}_{el.get('id')}",
+                            "name": name,
+                            "ground_type": tags.get("leisure", "pitch"),
+                            "lat": float(g_lat),
+                            "lon": float(g_lon),
+                        }
+                    )
+                fetched_ok = True
+                break
+            except (httpx.HTTPError, ValueError, KeyError) as exc:
+                logger.warning("Overpass mirror %s failed (%s)", overpass_url, exc)
+
+    if not fetched_ok:
+        logger.warning("All Overpass mirrors failed for %s; returning fallback grounds without caching.", norm_city)
+        return _fallback_grounds(lat, lon, norm_city)
 
     if not grounds:
         logger.info("Overpass returned 0 grounds for %s; returning empty list.", norm_city)
@@ -336,7 +347,34 @@ async def fetch_aqi_stations(lat: float, lon: float, radius_km: float = 15.0) ->
     return stations, "live"
 
 
-def _fallback_grounds(lat: float, lon: float) -> list[dict[str, Any]]:
+PRESET_GROUNDS: dict[str, list[dict[str, Any]]] = {
+    "Delhi": [
+        {"osm_id": "preset_delhi_1", "name": "Jawaharlal Nehru Stadium", "ground_type": "stadium", "lat": 28.5828, "lon": 77.2344},
+        {"osm_id": "preset_delhi_2", "name": "Major Dhyan Chand National Stadium", "ground_type": "stadium", "lat": 28.6125, "lon": 77.2373},
+        {"osm_id": "preset_delhi_3", "name": "Arun Jaitley Stadium", "ground_type": "stadium", "lat": 28.6379, "lon": 77.2432},
+        {"osm_id": "preset_delhi_4", "name": "Thyagaraj Sports Complex", "ground_type": "sports_centre", "lat": 28.5733, "lon": 77.2194},
+    ],
+    "Lahore": [
+        {"osm_id": "preset_lhr_1", "name": "Gaddafi Stadium", "ground_type": "stadium", "lat": 31.5136, "lon": 74.3333},
+        {"osm_id": "preset_lhr_2", "name": "Punjab Stadium", "ground_type": "stadium", "lat": 31.5112, "lon": 74.3360},
+        {"osm_id": "preset_lhr_3", "name": "Model Town Cricket Ground", "ground_type": "pitch", "lat": 31.4836, "lon": 74.3257},
+    ],
+    "Bangalore": [
+        {"osm_id": "preset_blr_1", "name": "M. Chinnaswamy Stadium", "ground_type": "stadium", "lat": 12.9788, "lon": 77.5996},
+        {"osm_id": "preset_blr_2", "name": "Sree Kanteerava Stadium", "ground_type": "stadium", "lat": 12.9698, "lon": 77.5934},
+        {"osm_id": "preset_blr_3", "name": "Bangalore Football Stadium", "ground_type": "stadium", "lat": 12.9692, "lon": 77.6095},
+    ],
+    "Salt Lake City": [
+        {"osm_id": "preset_slc_1", "name": "Rice-Eccles Stadium", "ground_type": "stadium", "lat": 40.7600, "lon": -111.8488},
+        {"osm_id": "preset_slc_2", "name": "Liberty Park Track & Fields", "ground_type": "track", "lat": 40.7458, "lon": -111.8744},
+        {"osm_id": "preset_slc_3", "name": "Smith's Ballpark", "ground_type": "stadium", "lat": 40.7406, "lon": -111.8929},
+    ],
+}
+
+
+def _fallback_grounds(lat: float, lon: float, city: str = "") -> list[dict[str, Any]]:
+    if city in PRESET_GROUNDS:
+        return PRESET_GROUNDS[city]
     return [
         {"osm_id": "demo_1", "name": "Central Athletics Stadium", "ground_type": "stadium", "lat": lat + 0.008, "lon": lon + 0.006},
         {"osm_id": "demo_2", "name": "East Park Cricket Ground", "ground_type": "pitch", "lat": lat - 0.012, "lon": lon + 0.014},
