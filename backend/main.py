@@ -44,7 +44,7 @@ def health() -> dict[str, str]:
 @app.get("/api/grounds/recommend")
 async def recommend_grounds(
     city: str = Query(default="Delhi", description="City or neighborhood name"),
-    radius_km: float = Query(default=5.0, ge=1.0, le=20.0),
+    radius_km: float = Query(default=10.0, ge=1.0, le=25.0),
     demo_mode: str = Query(default="live", pattern="^(live|stale_trap)$"),
 ) -> dict[str, Any]:
     try:

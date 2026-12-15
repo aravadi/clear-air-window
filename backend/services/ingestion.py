@@ -64,12 +64,12 @@ async def geocode_city(city: str) -> tuple[float, float, str]:
         return float(data[0]["lat"]), float(data[0]["lon"]), city.strip().title()
 
 
-async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 5.0, city: str = "Unknown") -> list[dict[str, Any]]:
+async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 10.0, city: str = "Unknown") -> list[dict[str, Any]]:
     """Fetch real sports grounds from SQLite cache (24h TTL) or Nominatim bounded POI search."""
     norm_city = city.strip().title()
     with closing(get_connection()) as conn:
         rows = conn.execute(
-            "SELECT osm_id, name, ground_type, lat, lon, cached_at FROM sports_grounds WHERE city = ? LIMIT 12",
+            "SELECT osm_id, name, ground_type, lat, lon, cached_at FROM sports_grounds WHERE city = ? LIMIT 20",
             (norm_city,),
         ).fetchall()
         if rows:
@@ -90,16 +90,18 @@ async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 5.0, c
     fetched_ok = False
 
     async with httpx.AsyncClient(timeout=8.0) as client:
-        for term in ("stadium", "sports complex", "cricket ground"):
+        for term in ("stadium", "sports complex", "cricket ground", "sports ground"):
             try:
                 resp = await client.get(
                     "https://nominatim.openstreetmap.org/search",
-                    params={"q": term, "format": "json", "viewbox": viewbox, "bounded": 1, "limit": 8},
+                    params={"q": term, "format": "json", "viewbox": viewbox, "bounded": 1, "limit": 10},
                     headers=headers,
                 )
                 resp.raise_for_status()
                 fetched_ok = True
                 for item in resp.json():
+                    if item.get("class") not in ("leisure", "sport", "landuse", "amenity"):
+                        continue
                     name = (item.get("name") or item.get("display_name", "").split(",")[0]).strip()
                     if not name:
                         continue
@@ -119,7 +121,7 @@ async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 5.0, c
         logger.warning("Nominatim POI search failed for %s; returning fallback grounds without caching.", norm_city)
         return _fallback_grounds(lat, lon, norm_city)
 
-    grounds = list(grounds_by_id.values())[:12]
+    grounds = list(grounds_by_id.values())[:20]
     if not grounds:
         logger.info("No sports grounds found near %s; returning empty list.", norm_city)
         return []
