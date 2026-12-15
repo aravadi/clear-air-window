@@ -65,7 +65,7 @@ async def geocode_city(city: str) -> tuple[float, float, str]:
 
 
 async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 5.0, city: str = "Unknown") -> list[dict[str, Any]]:
-    """Fetch sports grounds from SQLite cache (24h TTL) or Overpass API."""
+    """Fetch real sports grounds from SQLite cache (24h TTL) or Nominatim bounded POI search."""
     norm_city = city.strip().title()
     with closing(get_connection()) as conn:
         rows = conn.execute(
@@ -82,57 +82,46 @@ async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 5.0, c
                     for r in rows
                 ]
 
-    radius_m = int(radius_km * 1000)
-    query = f"""
-    [out:json][timeout:12];
-    (
-      way["leisure"~"pitch|stadium|sports_centre|track"]["name"](around:{radius_m},{lat},{lon});
-      node["leisure"~"pitch|stadium|sports_centre|track"]["name"](around:{radius_m},{lat},{lon});
-    );
-    out center 12;
-    """
-    overpass_urls = [
-        "https://overpass-api.de/api/interpreter",
-        "https://overpass.kumi.systems/api/interpreter",
-    ]
-    grounds: list[dict[str, Any]] = []
+    # ~1 deg lat = 111 km; build bounded viewbox around (lat, lon)
+    delta = radius_km / 111.0
+    viewbox = f"{lon - delta},{lat + delta},{lon + delta},{lat - delta}"
+    headers = {"User-Agent": "ClearAirWindow-Hackathon/1.0"}
+    grounds_by_id: dict[str, dict[str, Any]] = {}
     fetched_ok = False
-    async with httpx.AsyncClient(timeout=12.0) as client:
-        for overpass_url in overpass_urls:
+
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        for term in ("stadium", "sports complex", "cricket ground"):
             try:
-                resp = await client.post(overpass_url, data={"data": query})
+                resp = await client.get(
+                    "https://nominatim.openstreetmap.org/search",
+                    params={"q": term, "format": "json", "viewbox": viewbox, "bounded": 1, "limit": 8},
+                    headers=headers,
+                )
                 resp.raise_for_status()
-                elements = resp.json().get("elements", [])
-                for el in elements:
-                    tags = el.get("tags", {})
-                    name = tags.get("name")
+                fetched_ok = True
+                for item in resp.json():
+                    name = (item.get("name") or item.get("display_name", "").split(",")[0]).strip()
                     if not name:
                         continue
-                    # 'way' elements provide coordinates via 'center' because 'out center' is set
-                    g_lat = el.get("lat") or (el.get("center") or {}).get("lat")
-                    g_lon = el.get("lon") or (el.get("center") or {}).get("lon")
-                    if g_lat is None or g_lon is None:
-                        continue
-                    grounds.append(
-                        {
-                            "osm_id": f"{el.get('type', 'node')}_{el.get('id')}",
+                    osm_id = f"{item.get('osm_type', 'node')}_{item.get('osm_id', name)}"
+                    if osm_id not in grounds_by_id:
+                        grounds_by_id[osm_id] = {
+                            "osm_id": osm_id,
                             "name": name,
-                            "ground_type": tags.get("leisure", "pitch"),
-                            "lat": float(g_lat),
-                            "lon": float(g_lon),
+                            "ground_type": item.get("type", "stadium"),
+                            "lat": float(item["lat"]),
+                            "lon": float(item["lon"]),
                         }
-                    )
-                fetched_ok = True
-                break
             except (httpx.HTTPError, ValueError, KeyError) as exc:
-                logger.warning("Overpass mirror %s failed (%s)", overpass_url, exc)
+                logger.warning("Nominatim POI search failed for '%s' (%s)", term, exc)
 
     if not fetched_ok:
-        logger.warning("All Overpass mirrors failed for %s; returning fallback grounds without caching.", norm_city)
+        logger.warning("Nominatim POI search failed for %s; returning fallback grounds without caching.", norm_city)
         return _fallback_grounds(lat, lon, norm_city)
 
+    grounds = list(grounds_by_id.values())[:12]
     if not grounds:
-        logger.info("Overpass returned 0 grounds for %s; returning empty list.", norm_city)
+        logger.info("No sports grounds found near %s; returning empty list.", norm_city)
         return []
 
     now_iso = utc_now_iso()
