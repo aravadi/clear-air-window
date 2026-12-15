@@ -121,8 +121,8 @@ async def fetch_sports_grounds(lat: float, lon: float, radius_km: float = 5.0, c
         return _fallback_grounds(lat, lon)
 
     if not grounds:
-        logger.warning("Overpass returned 0 grounds; returning fallback grounds without caching.")
-        return _fallback_grounds(lat, lon)
+        logger.info("Overpass returned 0 grounds for %s; returning empty list.", norm_city)
+        return []
 
     now_iso = utc_now_iso()
     with closing(get_connection()) as conn:
